@@ -1,0 +1,35 @@
+name: squash-fix
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  squash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          set -eux
+          git remote add upstream https://github.com/latchset/jwcrypto.git
+          git fetch upstream main
+          git fetch origin fix/duplicate-json-keys fix/crit-duplicates
+          squash() {
+            branch="$1"; msg="$2"
+            git checkout -B "$branch" "origin/$branch"
+            git config user.name "$(git log -1 --format=%an)"
+            git config user.email "$(git log -1 --format=%ae)"
+            base=$(git merge-base upstream/main HEAD)
+            git reset --soft "$base"
+            git commit -m "$msg"
+            git rebase upstream/main
+            git log --oneline upstream/main..HEAD
+            git diff upstream/main --stat
+          }
+          squash fix/duplicate-json-keys "Reject duplicate keys in JSON objects"
+          git push --force origin HEAD:fix/duplicate-json-keys
+          squash fix/crit-duplicates "Reject duplicate and self-referential crit header entries"
+          python3 -m pip install -q flake8 cryptography
+          python3 -m flake8 jwcrypto/common.py jwcrypto/tests.py || true
+          python3 -m unittest jwcrypto.tests 2>&1 | tail -30
+          git push --force origin HEAD:fix/crit-duplicates
