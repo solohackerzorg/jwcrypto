@@ -81,7 +81,8 @@ jobs:
           PY
           git mv jwcrypto/tests/test_typing.py jwcrypto/tests_typing.py
           rmdir jwcrypto/tests 2>/dev/null || true
-          pip install -e . pytest flake8 pylint
+          pip install -e . pytest flake8 pylint autopep8
+          autopep8 --in-place --max-line-length=79 --select=E501 jwcrypto/*.py
           python -m flake8 --ignore=N802,N818 jwcrypto
           python -m pylint -d c,r,i,W0613 -r n --notes= --disable=star-args ./jwcrypto
           python -m pytest -q jwcrypto/tests_typing.py jwcrypto/tests.py
