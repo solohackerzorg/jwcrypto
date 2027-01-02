@@ -1,0 +1,91 @@
+name: tmp-coauthor-455
+on:
+  push:
+    branches: [tmp-coauthor-455-20270102]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rebase PR 455 and fix lint pep8 test location
+        run: |
+          git remote add upstream https://github.com/latchset/jwcrypto.git
+          git fetch upstream main pull/455/head:pr455
+          test "$(git rev-parse pr455)" = "ba3d053a7978868fa51e0f05b41ce13aa076fafe"
+          git config user.name "Muhammad Naseer"
+          git config user.email "khakermr@gmail.com"
+          git checkout -B fix/type-annotations pr455
+          git rebase upstream/main
+          python3 - <<'PY'
+          import pathlib, re
+          # Remove unused typing imports reported by pylint W0611
+          p = pathlib.Path("jwcrypto/jwa.py"); s = p.read_text()
+          s = s.replace("from typing import Any, Dict, List, Optional, Tuple, Union",
+                        "from typing import Any, Dict, Optional, Union")
+          p.write_text(s)
+          p = pathlib.Path("jwcrypto/jwk.py"); s = p.read_text()
+          s = s.replace(
+              "from typing import Any, Dict, Iterator, List, Mapping, Optional, Union",
+              "from typing import Any, Dict, Iterator, List, Optional, Union")
+          p.write_text(s)
+
+          def split_params(text):
+              parts, depth, cur = [], 0, ""
+              for ch in text:
+                  if ch in "([{":
+                      depth += 1
+                  elif ch in ")]}":
+                      depth -= 1
+                  if ch == "," and depth == 0:
+                      parts.append(cur.strip()); cur = ""
+                  else:
+                      cur += ch
+              if cur.strip():
+                  parts.append(cur.strip())
+              return parts
+
+          def wrap_def(line):
+              indent = line[:len(line) - len(line.lstrip())]
+              m = re.match(r"(\s*def \w+\()(.*)(\)\s*(?:->\s*[^:]+)?:\s*)$", line)
+              if not m:
+                  return [line]
+              head, params, tail = m.groups()
+              out = [head]
+              for part in split_params(params):
+                  out.append(indent + "        " + part + ",")
+              out[-1] = out[-1].rstrip(",")
+              out.append(indent + tail.strip())
+              return out
+
+          for path in pathlib.Path("jwcrypto").glob("*.py"):
+              lines = path.read_text().splitlines()
+              out = []
+              for line in lines:
+                  if len(line) > 79 and "def " in line:
+                      out.extend(wrap_def(line))
+                  elif len(line) > 79 and line.strip().endswith(","):
+                      # continuation of a wrapped signature: one param per line
+                      indent = line[:len(line) - len(line.lstrip())]
+                      for part in split_params(line.strip().rstrip(",")):
+                          out.append(indent + part + ",")
+                  else:
+                      out.append(line)
+              path.write_text("\n".join(out) + "\n")
+          PY
+          git mv jwcrypto/tests/test_typing.py jwcrypto/tests_typing.py
+          rmdir jwcrypto/tests 2>/dev/null || true
+          pip install -e . pytest flake8 pylint
+          python -m flake8 --ignore=N802,N818 jwcrypto
+          python -m pylint -d c,r,i,W0613 -r n --notes= --disable=star-args ./jwcrypto
+          python -m pytest -q jwcrypto/tests_typing.py jwcrypto/tests.py
+          git add -A
+          git commit -m "Fix typing PR lint, pep8 and test location" -m "Remove unused typing imports, wrap long annotated signatures to 79 columns, and move the typing test to jwcrypto/tests_typing.py so the tox python_files pattern collects it." -m "Co-authored-by: pxys-io <io.pxys@gmail.com>" -m "Signed-off-by: Muhammad Naseer <khakermr@gmail.com>"
+          git push --force origin HEAD:fix/type-annotations
+          git push origin --delete tmp-coauthor-455-20270102
