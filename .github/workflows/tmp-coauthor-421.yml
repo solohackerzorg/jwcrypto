@@ -26,8 +26,7 @@ jobs:
           assert "test_claim_numeric_date_float" not in s
           s = s.replace("import copy\nimport unittest\n",
                         "import copy\nimport time\nimport unittest\n", 1)
-          test = '''
-              def test_claim_numeric_date_float(self):
+          test = '''              def test_claim_numeric_date_float(self):
                   # RFC 7519 section 2: NumericDate may be a
                   # non-integer value
                   key = jwk.JWK(generate='oct', size=256)
