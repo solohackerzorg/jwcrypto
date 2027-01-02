@@ -6,7 +6,7 @@ import uuid
 
 from typing_extensions import deprecated
 
-from jwcrypto.common import JWException, JWKeyNotFound
+from jwcrypto.common import InvalidJSONData, JWException, JWKeyNotFound
 from jwcrypto.common import json_decode, json_encode
 from jwcrypto.jwe import JWE
 from jwcrypto.jwe import default_allowed_algs as jwe_algs
@@ -461,6 +461,9 @@ class JWT:
         if not isinstance(value, (int, float)):
             raise JWTInvalidClaimFormat(
                 "Claim %s is not a number" % (name, ))
+        if isinstance(value, float) and value != value:
+            raise JWTInvalidClaimFormat(
+                "Claim %s is not a number" % (name, ))
 
     def _check_exp(self, value, limit, leeway):
         if value < limit - leeway:
@@ -511,6 +514,10 @@ class JWT:
 
             if not isinstance(claims, dict):
                 raise ValueError()
+        except InvalidJSONData as e:
+            if self._check_claims is False:
+                return payload
+            raise JWTInvalidClaimFormat(str(e)) from e
         except ValueError as e:
             if self._check_claims is None or self._check_claims is False:
                 return payload
@@ -735,7 +742,7 @@ class JWT:
         # now deserialize and also decrypt/verify (or raise) if we
         # have a key
         self.token.deserialize(jwt, None)
-        if key:
+        if key is not None:
             self.validate(key)
 
     def serialize(self, compact=True):

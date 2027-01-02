@@ -41,10 +41,25 @@ def json_encode(string):
     return json.dumps(string, separators=(',', ':'), sort_keys=True)
 
 
+class InvalidJSONData(ValueError):
+    """Raised when JSON data is invalid, e.g. duplicate keys."""
+
+
+def _object_without_duplicates(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise InvalidJSONData(
+                'Duplicate key in JSON object: %r' % (key,))
+        obj[key] = value
+    return obj
+
+
 def json_decode(string):
     if isinstance(string, bytes):
         string = string.decode('utf-8')
-    return json.loads(string)
+    return json.loads(
+        string, object_pairs_hook=_object_without_duplicates)
 
 
 class JWException(Exception):
@@ -293,9 +308,15 @@ def check_crit(merged, protected, registry=None):
     if protected is None or 'crit' not in protected:
         raise InvalidJWSEHeader('"crit" must be protected')
 
+    seen = set()
     for k in crit:
         if not isinstance(k, str):
             raise InvalidJWSEHeader('Critical header name must be a string')
+        if k == 'crit':
+            raise InvalidJWSEHeader('"crit" must not include itself')
+        if k in seen:
+            raise InvalidJWSEHeader('Duplicate critical header: "%s"' % k)
+        seen.add(k)
         if registry is not None:
             if k not in registry:
                 raise InvalidJWSEHeader('Unknown critical header: "%s"' % k)

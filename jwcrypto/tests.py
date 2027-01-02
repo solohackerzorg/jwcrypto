@@ -494,6 +494,21 @@ class TestJWK(unittest.TestCase):
             key = jwk.JWK.generate(kty='OKP', crv=crv)
             self.assertEqual(key['crv'], crv)
 
+    def test_generate_cross_type_curve(self):
+        for crv in ('Ed25519', 'Ed448', 'X25519', 'X448'):
+            with self.assertRaises(jwk.InvalidJWKValue):
+                jwk.JWK.generate(kty='EC', crv=crv)
+        for crv in ('P-256', 'P-384', 'P-521', 'secp256k1',
+                    'BP-256', 'BP-384', 'BP-512'):
+            with self.assertRaises(jwk.InvalidJWKValue):
+                jwk.JWK.generate(kty='OKP', crv=crv)
+
+        key = jwk.JWK.generate(kty='EC', crv='P-256')
+        exported = key.export(as_dict=True)
+        exported['crv'] = 'Ed25519'
+        with self.assertRaises(jwk.InvalidJWKValue):
+            jwk.JWK(**exported)
+
     def test_import_pyca_keys(self):
         rsa1 = rsa.generate_private_key(65537, 1024, default_backend())
         krsa1 = jwk.JWK.from_pyca(rsa1)
@@ -1099,6 +1114,13 @@ class TestJWK(unittest.TestCase):
             "urn:ietf:params:oauth:jwk-thumbprint:sha-256:{}".format(
                 PublicKeys['thumbprints'][1]))
 
+    def test_generate_oct_invalid_size(self):
+        for size in (7, 129, -8, True):
+            with self.assertRaises(jwk.InvalidJWKValue):
+                jwk.JWK.generate(kty='oct', size=size)
+        # A zero-length key is valid, it is the alg=none key.
+        self.assertEqual(jwk.JWK.generate(kty='oct', size=0)['k'], '')
+
     def test_unsafe_rsa(self):
         key = jwk.JWK()
         key.unsafe_skip_rsa_key_validation = True
@@ -1557,6 +1579,8 @@ class TestJWS(unittest.TestCase):
         s4 = jws.JWS()
         with self.assertRaises(JWKeyNotFound):
             s4.deserialize(s3.serialize(), ks)
+        with self.assertRaises(jws.InvalidJWSOperation):
+            _ = s4.payload
 
     def test_multiple_signatures_keyset(self):
         ks = jwk.JWKSet()
@@ -1593,6 +1617,8 @@ class TestJWS(unittest.TestCase):
         s3 = jws.JWS()
         with self.assertRaises(JWKeyNotFound):
             s3.deserialize(serialized, ks_swapped)
+        with self.assertRaises(jws.InvalidJWSOperation):
+            _ = s3.payload
 
     def test_max_signatures(self):
         key = jwk.JWK.generate(kty='oct', size=256)
@@ -2069,6 +2095,8 @@ class TestJWE(unittest.TestCase):
         e4 = jwe.JWE()
         with self.assertRaises(JWKeyNotFound):
             e4.deserialize(e3.serialize(), ks)
+        with self.assertRaises(jwe.InvalidJWEOperation):
+            _ = e4.payload
 
     def test_multiple_recipients_keyset(self):
         ks = jwk.JWKSet()
@@ -2111,6 +2139,8 @@ class TestJWE(unittest.TestCase):
         e3 = jwe.JWE()
         with self.assertRaises(JWKeyNotFound):
             e3.deserialize(serialized, ks_swapped)
+        with self.assertRaises(jwe.InvalidJWEOperation):
+            _ = e3.payload
 
     def test_serialize_not_flattened(self):
         # JWE with flattened=False adds recipients in objects and in serialized
@@ -2501,6 +2531,11 @@ class TestJWT(unittest.TestCase):
         jwt.JWT(jwt=token, key=keyset, algs=jwe_algs_and_rsa1_5,
                 check_claims={'exp': 1300819380})
 
+        # try with empty Key set
+        self.assertRaises(jwt.JWTMissingKey, jwt.JWT, jwt=token,
+                          key=jwk.JWKSet(), algs=jwe_algs_and_rsa1_5,
+                          check_claims={'exp': 1300819380})
+
     def test_decrypt_keyset_dup_kid(self):
         keyset = jwk.JWKSet.from_json(json_encode(PrivateKeys))
         # add wrong key with duplicate kid
@@ -2715,6 +2750,21 @@ class TestJWT(unittest.TestCase):
         self.assertRaises(jwt.JWTExpired, jwt.JWT, key=key,
                           jwt=sertok, check_claims={"exp": float('inf')})
 
+    def test_claim_nan_rejected(self):
+        key = jwk.JWK(generate='oct', size=256)
+        token = jwt.JWT(header={"alg": "HS256"}, claims={"exp": 1300819380})
+        token.make_signed_token(key)
+        sertok = token.serialize()
+        for name in ['exp', 'nbf', 'iat']:
+            self.assertRaises(jwt.JWTInvalidClaimFormat, jwt.JWT, key=key,
+                              jwt=sertok, check_claims={name: float('nan')})
+        for name in ['exp', 'nbf', 'iat']:
+            token = jwt.JWT(header={"alg": "HS256"},
+                            claims={name: float('nan')})
+            token.make_signed_token(key)
+            self.assertRaises(jwt.JWTInvalidClaimFormat, jwt.JWT, key=key,
+                              jwt=token.serialize())
+
     def test_claim_float_payload(self):
         claims = {
             "exp": 1300819380.5,
@@ -2923,6 +2973,31 @@ class TestJWT(unittest.TestCase):
         # finally make sure it doesn't raise if not checked.
         jwt.JWT(jwt=token, key=key)
 
+    def test_json_decode_duplicate_keys(self):
+        with self.assertRaises(ValueError):
+            json_decode('{"alg": "HS256", "alg": "none"}')
+        with self.assertRaises(ValueError):
+            json_decode(b'{"sub": "alice", "sub": "mallory"}')
+        with self.assertRaises(ValueError):
+            json_decode('{"epk": {"kty": "EC", "kty": "oct"}}')
+        self.assertEqual(
+            json_decode('{"a": {"x": 1}, "b": {"x": 2}}'),
+            {'a': {'x': 1}, 'b': {'x': 2}})
+        key = jwk.JWK.generate(kty='oct', size=256)
+        claims = b'{"sub": "alice", "sub": "mallory"}'
+        signer = jws.JWS(claims)
+        signer.add_signature(key, protected={'alg': 'HS256'})
+        token = signer.serialize(compact=True)
+        with self.assertRaises(jwt.JWTInvalidClaimFormat):
+            jwt.JWT(key=key, jwt=token)
+        raw = jwt.JWT(key=key, jwt=token, check_claims=False)
+        self.assertEqual(raw.claims, claims.decode('utf-8'))
+        with self.assertRaises(ValueError):
+            signer = jws.JWS(b'{"sub": "alice"}')
+            signer.add_signature(
+                key, protected='{"alg": "HS256", "alg": "none"}')
+            jwt.JWT(key=key, jwt=signer.serialize(compact=True))
+
 
 class ConformanceTests(unittest.TestCase):
 
@@ -3104,6 +3179,72 @@ class ConformanceTests(unittest.TestCase):
         check = jwe.JWE()
         check.deserialize(o)
         check.decrypt(key)
+        self.assertEqual(check.payload, b'plain')
+
+    def test_pbes2_invalid_salt_and_p2c(self):
+        alg = jwa.JWA.keymgmt_alg('PBES2-HS256+A128KW')
+        headers = {'alg': alg.name,
+                   'p2s': base64url_encode(b'short'),
+                   'p2c': 1000}
+        with self.assertRaises(ValueError):
+            alg.wrap(b'password', 128, None, headers)
+        headers['p2s'] = base64url_encode(b'12345678')
+        for p2c in (0, -1, True, '1000', 1.5):
+            headers['p2c'] = p2c
+            with self.assertRaises(ValueError):
+                alg.wrap(b'password', 128, None, headers)
+
+    def test_aes_gcm_iv_and_tag_length(self):
+        from cryptography.hazmat.primitives.ciphers import Cipher
+        from cryptography.hazmat.primitives.ciphers import algorithms
+        from cryptography.hazmat.primitives.ciphers import modes
+
+        key = jwk.JWK.generate(kty='oct', size=128)
+        raw = base64url_decode(json_decode(key.export())['k'])
+
+        def dir_token(iv):
+            protected = base64url_encode(
+                json_encode({'alg': 'dir', 'enc': 'A128GCM'}))
+            cipher = Cipher(algorithms.AES(raw), modes.GCM(iv))
+            encryptor = cipher.encryptor()
+            encryptor.authenticate_additional_data(protected.encode())
+            ct = encryptor.update(b'plain') + encryptor.finalize()
+            return '.'.join([protected, '', base64url_encode(iv),
+                             base64url_encode(ct),
+                             base64url_encode(encryptor.tag)])
+
+        # RFC 7518 Section 5.3: only a 96-bit IV is valid
+        for iv in (b'12345678', b'1' * 16, b'1' * 32):
+            check = jwe.JWE()
+            with self.assertRaises(jwe.InvalidJWEData):
+                check.deserialize(dir_token(iv), key=key)
+        check = jwe.JWE()
+        check.deserialize(dir_token(b'123456789012'), key=key)
+        self.assertEqual(check.payload, b'plain')
+
+        # Truncated tag is rejected as well
+        parts = dir_token(b'123456789012').split('.')
+        parts[4] = base64url_encode(b'12345678')
+        check = jwe.JWE()
+        with self.assertRaises(jwe.InvalidJWEData):
+            check.deserialize('.'.join(parts), key=key)
+
+        # RFC 7518 Section 4.7: same for AES-GCM key wrapping headers
+        alg = jwa.JWA.keymgmt_alg('A128GCMKW')
+        for iv, tag in ((b'12345678', b'1' * 16),
+                        (b'1' * 16, b'1' * 16),
+                        (b'123456789012', b'12345678')):
+            headers = {'iv': base64url_encode(iv),
+                       'tag': base64url_encode(tag)}
+            with self.assertRaises(ValueError):
+                alg.unwrap(key, 128, b'1' * 16, headers)
+
+        # Normal A128GCMKW round trip still works
+        enc = jwe.JWE(plaintext='plain',
+                      protected={'alg': 'A128GCMKW', 'enc': 'A128GCM'})
+        enc.add_recipient(key)
+        check = jwe.JWE()
+        check.deserialize(enc.serialize(), key=key)
         self.assertEqual(check.payload, b'plain')
 
     def test_pbes2_hs256_aeskw_custom_params(self):
@@ -3359,6 +3500,41 @@ class TestUnencodedPayload(unittest.TestCase):
         with self.assertRaises(jws.InvalidJWSObject):
             s.add_signature(jwk.JWK(**SymmetricKeys['keys'][1]),
                             protected=rfc7797_u_header)
+
+    def test_deserialize_mixed_b64_signatures(self):
+        key = jwk.JWK(**SymmetricKeys['keys'][1])
+
+        def signature(protected):
+            s = jws.JWS(b'hello')
+            s.add_signature(key, protected=protected)
+            token = json_decode(s.serialize())
+            return {'protected': token['protected'],
+                    'signature': token['signature']}
+
+        encoded = signature(rfc7797_e_header)
+        explicit = signature('{"alg":"HS256","b64":true,'
+                             '"crit":["b64"]}')
+        unencoded = signature(rfc7797_u_header)
+        payload = base64url_encode(b'hello')
+
+        # An absent "b64" header and an explicit "b64": true both
+        # mean the payload is encoded, in either order.
+        for signatures in ([encoded, explicit], [explicit, encoded]):
+            token = json_encode({'payload': payload,
+                                 'signatures': signatures})
+            check = jws.JWS()
+            check.deserialize(token, key)
+            self.assertTrue(check.is_valid)
+            self.assertEqual(check.payload, b'hello')
+
+        # Mixing encoded and unencoded payload signatures is
+        # rejected in either order.
+        for signatures in ([encoded, unencoded],
+                           [unencoded, encoded]):
+            token = json_encode({'payload': payload,
+                                 'signatures': signatures})
+            with self.assertRaises(jws.InvalidJWSObject):
+                jws.JWS().deserialize(token)
 
 
 class TestOverloadedOperators(unittest.TestCase):
@@ -3680,6 +3856,19 @@ class TestCommonHeaderFunctions(unittest.TestCase):
             check_crit(
                 {'crit': ['c2'], 'c2': 'val'},
                 {'crit': ['c2'], 'c2': 'val'},
+                registry=reg)
+        # Duplicate crit header
+        with self.assertRaises(InvalidJWSEHeader):
+            check_crit(
+                {'crit': ['c1', 'c1'], 'c1': 'val'},
+                {'crit': ['c1', 'c1'], 'c1': 'val'},
+                registry=reg)
+
+        # Self-referential crit header
+        with self.assertRaises(InvalidJWSEHeader):
+            check_crit(
+                {'crit': ['crit']},
+                {'crit': ['crit']},
                 registry=reg)
 
         # Valid crit

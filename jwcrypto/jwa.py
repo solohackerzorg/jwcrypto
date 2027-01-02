@@ -599,6 +599,11 @@ class _AesGcmKw(_RawKeyMgmt):
         if 'tag' not in headers:
             raise ValueError('Invalid Header, missing "tag" parameter')
         tag = base64url_decode(headers['tag'])
+        # RFC 7518 Section 4.7: 96-bit IV and 128-bit tag
+        if len(iv) != 12:
+            raise ValueError('Invalid Header, "iv" must be 96 bits')
+        if len(tag) != 16:
+            raise ValueError('Invalid Header, "tag" must be 128 bits')
 
         cipher = Cipher(algorithms.AES(rk), modes.GCM(iv, tag),
                         backend=self.backend)
@@ -647,6 +652,10 @@ class _Pbes2HsAesKw(_RawKeyMgmt):
         self.aeskwmap = {128: _A128KW, 192: _A192KW, 256: _A256KW}
 
     def _get_key(self, alg, key, p2s, p2c):
+        if len(p2s) < 8:
+            raise ValueError('Invalid Salt, must be 8 or more octets')
+        if type(p2c) is not int or p2c <= 0:
+            raise ValueError('Invalid p2c value')
         if p2c > default_max_pbkdf2_iterations:
             raise ValueError('Invalid p2c value, too large')
 
@@ -1205,6 +1214,11 @@ class _AesGcm(_RawJWE):
 
         Returns plaintext or raises an error
         """
+        # RFC 7518 Section 5.3: 96-bit IV and 128-bit tag
+        if len(iv) != 12:
+            raise ValueError('Invalid IV length, must be 96 bits')
+        if len(t) != 16:
+            raise ValueError('Invalid tag length, must be 128 bits')
         cipher = Cipher(algorithms.AES(k), modes.GCM(iv, t),
                         backend=self.backend)
         decryptor = cipher.decryptor()

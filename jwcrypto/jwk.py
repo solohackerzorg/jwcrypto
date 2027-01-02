@@ -495,6 +495,11 @@ class JWK(dict):
 
     def _generate_oct(self, params):
         size = self._get_gen_size(params, 128)
+        if isinstance(size, bool) or not isinstance(size, int) \
+                or size < 0 or size % 8 != 0:
+            raise InvalidJWKValue(
+                'Invalid "size" for oct key generation, must be a '
+                'non-negative multiple of 8')
         key = os.urandom(size // 8)
         params['kty'] = 'oct'
         params['k'] = base64url_encode(key)
@@ -569,6 +574,13 @@ class JWK(dict):
         if kty is not None and ctype is not None and kty != ctype:
             raise InvalidJWKType('Curve Requested is of type "%s", but '
                                  'key curve is of type "%s"' % (ctype, kty))
+
+        if ctype == 'EC' and cname in _OKP_CURVES_TABLE:
+            raise InvalidJWKValue('Curve "%s" is not an EC curve'
+                                  % cname)
+        if ctype == 'OKP' and cname not in _OKP_CURVES_TABLE:
+            raise InvalidJWKValue('Curve "%s" is not an OKP curve'
+                                  % cname)
 
         # Return a curve object
         if cname == 'P-256':
@@ -828,7 +840,7 @@ class JWK(dict):
         if newkey.get('kty') == 'EC' and 'd' in newkey:
             if 'x' not in newkey or 'y' not in newkey:
                 raise InvalidJWKValue('Missing EC public key')
-            curve = self._get_curve_by_name(newkey.get('crv'))
+            curve = self._get_curve_by_name(newkey.get('crv'), 'EC')
             try:
                 derived = ec.derive_private_key(
                     self._decode_int(newkey['d']), curve)
